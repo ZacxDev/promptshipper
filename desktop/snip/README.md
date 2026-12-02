@@ -123,8 +123,11 @@ fill before pasting:
 
 An `inputs` array declares the placeholders the body carries. Three types:
 
-- **text** — single-line free text. `prompt` (label, falls back to `name`),
-  `default` (string), `required` (bool, defaults to `true`).
+- **text** — free text. `prompt` (label, falls back to `name`), `default`
+  (string), `required` (bool, defaults to `true`). The value is one logical
+  line (no newline can be typed), but the field **wraps** across as many
+  terminal lines as it needs — a long value, typed or restored from the
+  remembered-value store, is never truncated.
 - **select** — one of a fixed set of `options`. Always required. `default` is
   one of the options.
 - **multiselect** — zero or more of a fixed set of `options`. Zero selected is
@@ -163,12 +166,15 @@ Exit codes: `0` success/no-op (a picker cancel is 0), `1` a real failure
 (config, X11, paste path), `2` usage.
 
 Picker keys: `↑/↓` move · `⏎` paste (or open the input form when the row
-declares inputs) · `ctrl+e` edit · `ctrl+g` shared clipboard · `esc` cancel.
-Rows with inputs show a trailing `…` marker.
+declares inputs) · `ctrl+e` edit · `ctrl+g` shared clipboard · `esc` cancel ·
+`ctrl+w` (Ctrl+Backspace) delete the previous word in the filter. Rows with
+inputs show a trailing `…` marker.
 
 Form keys (entered when the selected row declares inputs): `tab/↑/↓` move
 between fields · `←/→` pick options · `space` toggle · `⏎` submit · `ctrl+u`
-clear text · `esc` back to the list.
+clear the field · `ctrl+w` (Ctrl+Backspace) delete the previous word in a text
+field · `esc` back to the list. A text field wraps its value over several
+terminal lines rather than truncating it.
 
 Shared-clipboard keys (`ctrl+g`, a disjoint table — nothing falls through to
 the ones above): `↑/↓` move · `⏎` paste the clip · `ctrl+x` delete the clip

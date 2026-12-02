@@ -28,6 +28,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ZacxDev/promptshipper/desktop/snip/internal/artifact"
 	"github.com/ZacxDev/promptshipper/desktop/snip/internal/matcher"
@@ -716,7 +717,7 @@ func (m Model) Lines() []string {
 	}
 	if m.mode == modeForm {
 		for i := range m.formSnippet.Inputs {
-			out = append(out, m.formRowLine(i))
+			out = append(out, m.formRowLines(i)...)
 		}
 		out = append(out, m.formFooter())
 		return out
@@ -979,8 +980,18 @@ func (m *Model) window() (int, int) {
 }
 
 // truncate cuts s to at most w display cells, appending an ellipsis when it had
-// to cut. It measures with lipgloss.Width so a wide glyph counts for the cells
-// it occupies, not for one rune.
+// to cut. It is ANSI-AWARE: escape sequences are carried through at zero width
+// and their trailing resets are preserved, so the RESULT is a valid styled
+// string cut at the terminal edge.
+//
+// 🔴 THE RUNE-WISE VERSION THIS REPLACES CHARGED EVERY ESCAPE BYTE AS A CELL OF
+// WIDTH, so a styled line died a few visible cells in — measured on the shipped
+// form at a 60-column terminal: "▍ Target: <long value>" rendered as "▍ Tar…"
+// instead of a line ending at column 60. Raw (unstyled) callers measured the
+// same as before; the form's select/multiselect rows are the styled callers,
+// and they were the visible casualty. Uses charmbracelet/x/ansi (already in the
+// module graph via lipgloss) so grapheme clusters and wide glyphs are handled
+// the same way the rest of the frame measures them.
 func truncate(s string, w int) string {
 	if w <= 0 {
 		return ""
@@ -988,22 +999,7 @@ func truncate(s string, w int) string {
 	if lipgloss.Width(s) <= w {
 		return s
 	}
-	const ell = "…"
-	room := w - lipgloss.Width(ell)
-	if room < 0 {
-		room = 0
-	}
-	var b strings.Builder
-	used := 0
-	for _, r := range s {
-		rw := lipgloss.Width(string(r))
-		if used+rw > room {
-			break
-		}
-		b.WriteRune(r)
-		used += rw
-	}
-	return b.String() + ell
+	return ansi.Truncate(s, w, "…")
 }
 
 // Step is the pure key handler: it returns the next model and any intent.

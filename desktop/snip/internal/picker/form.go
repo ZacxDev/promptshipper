@@ -1,6 +1,8 @@
 // The picker's FORM mode: when a row with declared inputs is selected,
-// the list is replaced by one line per field so the operator can fill values
-// before the paste is spawned.
+// the list is replaced by one or more lines per field so the operator can fill
+// values before the paste is spawned. A `text` field WRAPS its value across as
+// many lines as it needs (a long value — typed, or restored from the remembered
+// store — has to stay readable); `select`/`multiselect` stay on one line.
 //
 // 🔴 STRUCTURALLY A MODE, like shared: esc returns to the LIST, not out of
 // the picker; the key table is disjoint; nothing falls through to browse.
@@ -223,14 +225,27 @@ func (m *Model) rememberFormValues() {
 
 // --- form rendering -----------------------------------------------------------
 
-func (m Model) formRowLine(i int) string {
+// formRowLines renders ONE declared input as one or more display lines. The
+// plural is the whole point: a TEXT field WRAPS, it does not truncate.
+//
+// 🔴 A TEXT VALUE IS ARBITRARY LENGTH AND THE OPERATOR HAS TO READ IT BACK. A
+// single truncated line made that impossible in exactly the two cases that
+// matter — typing a long value, and reopening the form on a remembered long
+// value (values.go) — which is the defect this shape fixes. select/multiselect
+// stay one line: their value is a chosen option name followed by the option
+// list, both short by construction, and neither is typed.
+//
+// 🔴 EVERY RETURNED LINE IS ALREADY ≤ m.Width CELLS WIDE, so Lines() appends
+// them straight onto the frame without re-measuring. Continuation lines are
+// indented to the value's START COLUMN (a hanging indent), so a wrapped value
+// still reads as one field rather than as new rows.
+func (m Model) formRowLines(i int) []string {
 	if i >= len(m.formSnippet.Inputs) {
-		return ""
+		return nil
 	}
 	in := m.formSnippet.Inputs[i]
 	selected := i == m.formCursor
 
-	prompt := form.PromptFor(in)
 	prefix := "  "
 	if selected {
 		prefix = ui.StyPointer.Render("▍") + " "
@@ -242,30 +257,148 @@ func (m Model) formRowLine(i int) string {
 
 	switch in.Type {
 	case "text":
-		val := m.formValues[in.Name]
-		valStr := val
-		if selected {
-			valStr = val + "█"
-		}
-		line := prefix + promptStyle.Render(prompt+": ") + valStr
+		// 🔴 THE REQUIRED MARKER RIDES THE PROMPT, NOT THE VALUE. On the value
+		// it would sit at the end of a line that now CONTINUES, so it would
+		// either be pushed onto its own line or truncated away; on the prompt
+		// ("Service*:") it is always visible and never interferes with the
+		// wrap. It is shown for text only — select/multiselect cannot be left
+		// empty, so a required marker on them would say nothing.
+		label := form.PromptFor(in)
 		if in.IsRequired() {
-			line += ui.StyDim.Render(" *")
+			label += "*"
 		}
-		return truncate(line, m.Width)
+		head := prefix + promptStyle.Render(label+": ")
 
-	case "select":
+		val := m.formValues[in.Name]
+		if selected {
+			val += "█" // the caret is always at the end of the value
+		}
+		startCol := lipgloss.Width(head)
+		avail := m.Width - startCol
+		if avail < 1 {
+			// A prompt wider than the terminal: give the value one cell rather
+			// than zero, so wrapping degrades to one glyph per line instead of
+			// an infinite loop or a dropped value.
+			avail = 1
+		}
+		chunks := wrapDisplay(val, avail)
+		out := make([]string, 0, len(chunks))
+		indent := strings.Repeat(" ", startCol)
+		for j, chunk := range chunks {
+			line := indent + chunk
+			if j == 0 {
+				line = head + chunk
+			}
+			// 🔴 THE LAST LINE OF DEFENCE FOR THE WIDTH INVARIANT. wrapDisplay
+			// sizes its chunks to `avail` = m.Width − startCol, but a prompt
+			// WIDER than the terminal (startCol ≥ m.Width) or a single glyph
+			// wider than a one-cell line (a wide rune at avail == 1) can still
+			// compose a line past m.Width — and a glyph can never be split. A
+			// normal line is already ≤ m.Width, so truncate is a no-op for it
+			// and this only clips the degenerate cases.
+			out = append(out, truncate(line, m.Width))
+		}
+		return out
+
+	case "select", "multiselect":
+		// One line: the value is a chosen option (or joined options) followed
+		// by the option list, all short by construction.
 		cur := m.formValues[in.Name]
 		opts := renderOptionList(in.Options, m.formOptionCursor, selected)
-		line := prefix + promptStyle.Render(prompt+": ") + cur + "  " + opts
-		return truncate(line, m.Width)
-
-	case "multiselect":
-		cur := m.formValues[in.Name]
-		opts := renderOptionList(in.Options, m.formOptionCursor, selected)
-		line := prefix + promptStyle.Render(prompt+": ") + cur + "  " + opts
-		return truncate(line, m.Width)
+		line := prefix + promptStyle.Render(form.PromptFor(in)+": ") + cur + "  " + opts
+		return []string{truncate(line, m.Width)}
 	}
-	return ""
+	return nil
+}
+
+// wrapDisplay wraps s onto lines of at most width DISPLAY cells. It breaks at
+// spaces where it can, and hard-breaks a single word that does not fit, so a
+// long unbroken value (a URL, a base64 blob) is still fully readable rather than
+// overflowing the terminal. Embedded newlines are hard breaks. It always
+// returns at least one line, so an empty value still renders its field.
+//
+// 🔴 IT MEASURES WITH lipgloss.Width, NOT len(): a wide glyph occupies two
+// cells and a combining rune none, and the frame-width invariant the caller
+// depends on is a cell count.
+func wrapDisplay(s string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var out []string
+	for _, para := range strings.Split(s, "\n") {
+		// Preserve the paragraph's LEADING spaces. Splitting on " " turns them
+		// into empty words that the `lineW == 0` arm drops, so "  x" would
+		// render as "x"; interior runs already survive. Re-attach them to this
+		// paragraph's first output line.
+		lead := para[:len(para)-len(strings.TrimLeft(para, " "))]
+		para = para[len(lead):]
+		start := len(out)
+		line := ""
+		lineW := 0
+		for _, word := range strings.Split(para, " ") {
+			ww := lipgloss.Width(word)
+			if ww > width {
+				// The word alone is wider than a line: flush what is on the
+				// line, then hard-break the word. Its LAST piece stays on
+				// `line` so a following word can fill the remainder, rather
+				// than every piece being forced onto its own line.
+				if lineW > 0 {
+					out = append(out, line)
+					line, lineW = "", 0
+				}
+				pieces := hardSplitDisplay(word, width)
+				for k, p := range pieces {
+					if k == len(pieces)-1 {
+						line, lineW = p, lipgloss.Width(p)
+					} else {
+						out = append(out, p)
+					}
+				}
+				continue
+			}
+			switch {
+			case lineW == 0:
+				line, lineW = word, ww
+			case lineW+1+ww <= width:
+				line += " " + word
+				lineW += 1 + ww
+			default:
+				out = append(out, line)
+				line, lineW = word, ww
+			}
+		}
+		out = append(out, line)
+		if lead != "" {
+			out[start] = lead + out[start]
+		}
+	}
+	if len(out) == 0 {
+		out = []string{""}
+	}
+	return out
+}
+
+// hardSplitDisplay breaks s into chunks each at most width display cells —
+// rune-wise, so a multi-byte glyph is never split down the middle.
+func hardSplitDisplay(s string, width int) []string {
+	if width < 1 {
+		width = 1
+	}
+	var out []string
+	var b strings.Builder
+	used := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if used > 0 && used+rw > width {
+			out = append(out, b.String())
+			b.Reset()
+			used = 0
+		}
+		b.WriteRune(r)
+		used += rw
+	}
+	out = append(out, b.String())
+	return out
 }
 
 func renderOptionList(opts []string, cursor int, focused bool) string {
@@ -299,10 +432,4 @@ func (m Model) formFooter() string {
 		d.Render(fmt.Sprintf("%d fields", len(m.formSnippet.Inputs))),
 	}
 	return joinToWidth(parts, sep, m.Width)
-}
-
-func (m Model) formHeader() string {
-	const title = " snip form "
-	rest := m.formSnippet.Label
-	return ui.StyTitle.Render(title) + ui.StyDim.Render(truncate(rest, m.Width-lipgloss.Width(title)))
 }
