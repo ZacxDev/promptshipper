@@ -183,9 +183,8 @@ class SettingsActivity : Activity() {
         // On open, only when paired: an unpaired phone has nothing to sync
         // from, and saying so on every visit would bury the catalog line.
         // Queued on the same single worker AFTER the read above, so the
-        // sync's result is the line that stays. A file-imported catalog is
-        // left alone (see [syncSnippets]).
-        if (PairingWriter.isPaired(settings)) syncSnippets(onOpen = true)
+        // sync's result is the line that stays.
+        if (PairingWriter.isPaired(settings)) syncSnippets()
     }
 
     override fun onDestroy() {
@@ -818,23 +817,12 @@ class SettingsActivity : Activity() {
      * 🔴 The catalog line is re-read AFTER the sync and shown with every
      * outcome, so a failure reads as "this failed, and here is what you still
      * have" rather than as a lost catalog.
-     *
-     * [onOpen] is the automatic sync when the screen opens. It never replaces
-     * a catalog the operator imported from a file (`fromServer == false`),
-     * because nothing on screen would say the import had been swapped out.
-     * The button and a pairing still sync over one, because the operator
-     * asked for those.
      */
-    private fun syncSnippets(onOpen: Boolean = false) {
+    private fun syncSnippets() {
         val sync = snipSync ?: return
         val store = snippets ?: return
-        if (!onOpen) snippetsState.text = getString(R.string.stt_snippets_syncing)
+        snippetsState.text = getString(R.string.stt_snippets_syncing)
         worker.execute {
-            if (onOpen) {
-                val held = runCatching { store.catalog() }.getOrNull()
-                if (held != null && held.snippets.isNotEmpty() && !held.fromServer) return@execute
-                runOnUiThread { snippetsState.text = getString(R.string.stt_snippets_syncing) }
-            }
             val outcome = sync.sync()
             val catalog = runCatching { store.catalog() }.getOrNull()
             runOnUiThread { snippetsState.text = syncText(outcome, catalog) }
