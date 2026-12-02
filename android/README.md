@@ -124,8 +124,11 @@ the paired STT server's `GET /v1/snippets`, using the same bearer token as
 transcription:
 
 - right after a pairing is applied;
-- each time Settings opens on a paired phone;
-- when you tap Settings → **Sync from server**.
+- each time Settings opens on a paired phone, unless the catalog on the phone
+  was imported from a file (opening a screen never replaces an import without
+  telling you);
+- when you tap Settings → **Sync from server**. This replaces an imported
+  catalog, as does a new pairing.
 
 The request carries `If-None-Match`, so an unchanged catalog comes back as a
 `304` and nothing is rewritten. A failed sync never removes the snippets
