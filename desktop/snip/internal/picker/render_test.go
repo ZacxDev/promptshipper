@@ -179,6 +179,38 @@ func TestThereIsNoPreviewLine(t *testing.T) {
 	}
 }
 
+// 🔴 truncate COUNTS VISIBLE CELLS, NOT ESCAPE BYTES. The rune-wise version it
+// replaced charged every escape byte as a cell of width, so a STYLED line was
+// cut a few cells in — measured on the shipped form at 60 columns, where
+// "▍ Target: <long value>" rendered as "▍ Tar…". This pins the ANSI-aware
+// behaviour, that the cut stays a valid styled string, and that raw text is cut
+// the same way.
+func TestTruncateCountsVisibleCellsNotEscapeBytes(t *testing.T) {
+	styled := ui.StyCursor.Render("abcdefghij")
+	if got := lipgloss.Width(styled); got != 10 {
+		t.Fatalf("fixture: styled width = %d, want 10", got)
+	}
+	cut := truncate(styled, 6)
+	if got := stripANSI(cut); got != "abcde…" {
+		t.Fatalf("styled truncate = %q, want %q — a styled line must be cut at "+
+			"the visible edge, not a few cells in", got, "abcde…")
+	}
+	// The escapes survive the cut, so the reset cannot be dropped and bleed the
+	// style into the rest of the frame.
+	if !strings.Contains(cut, "\x1b") {
+		t.Fatalf("the truncated styled line lost its escape sequences: %q", cut)
+	}
+
+	// Negative control: raw text (no escapes to miscount) is cut identically.
+	if got := truncate("abcdefghij", 6); got != "abcde…" {
+		t.Fatalf("raw truncate = %q, want %q", got, "abcde…")
+	}
+	// A string that already fits is returned untouched.
+	if raw := "short"; truncate(raw, 6) != raw {
+		t.Fatalf("fits: truncate = %q, want %q", truncate(raw, 6), raw)
+	}
+}
+
 // The frame still fits the terminal: a long LABEL truncates rather than wrapping.
 func TestTheFrameFitsTheWidth(t *testing.T) {
 	long := strings.Repeat("x", 500)

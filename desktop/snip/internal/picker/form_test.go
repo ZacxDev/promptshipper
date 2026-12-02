@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/ZacxDev/promptshipper/desktop/snip/internal/artifact"
 	"github.com/ZacxDev/promptshipper/desktop/snip/internal/shared"
@@ -484,5 +485,158 @@ func TestFormCtrlWIsInertOnChosenFields(t *testing.T) {
 		t.Fatalf("ctrl+w changed a CHOSEN value or a blurred text field: "+
 			"env %q->%q, scopes %q->%q, service %q->%q",
 			env, m.formValues["env"], scopes, m.formValues["scopes"], text, m.formValues["service"])
+	}
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MULTI-LINE TEXT FIELDS. A form's text input wraps rather than truncating, so
+// a long value — typed, or restored from the remembered-value store — stays
+// readable. The primitives are pinned exactly, then the rendering is pinned
+// against a real terminal width.
+// ─────────────────────────────────────────────────────────────────────────────
+
+// wrapDisplay breaks on spaces, fills each line greedily, and never exceeds the
+// requested width.
+func TestWrapDisplayBreaksOnSpaces(t *testing.T) {
+	got := wrapDisplay("alpha beta gamma delta", 11)
+	want := []string{"alpha beta", "gamma delta"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrapDisplay = %q, want %q", got, want)
+	}
+	for _, l := range got {
+		if lipgloss.Width(l) > 11 {
+			t.Errorf("line %q is wider than 11 cells", l)
+		}
+	}
+}
+
+// A single word wider than the line is HARD-broken — a long URL or blob is not
+// truncated, it is wrapped.
+func TestWrapDisplayHardBreaksAnOverlongWord(t *testing.T) {
+	got := wrapDisplay("abcdefghij", 4)
+	want := []string{"abcd", "efgh", "ij"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrapDisplay = %q, want %q", got, want)
+	}
+}
+
+// The tail of a hard-broken word stays on the line so a following word fills
+// the remainder — the break is greedy, not one-piece-per-line.
+func TestWrapDisplayFillsAfterAHardBreak(t *testing.T) {
+	got := wrapDisplay("hi abcdefghij", 4)
+	want := []string{"hi", "abcd", "efgh", "ij"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("wrapDisplay = %q, want %q", got, want)
+	}
+}
+
+// Newlines are hard breaks; an empty string still yields one (empty) line, so a
+// field with no value renders its prompt rather than nothing.
+func TestWrapDisplayNewlinesAndEmpty(t *testing.T) {
+	if got := wrapDisplay("a\nb", 5); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Errorf("newline wrap = %q, want [a b]", got)
+	}
+	if got := wrapDisplay("", 5); !reflect.DeepEqual(got, []string{""}) {
+		t.Errorf("empty wrap = %q, want one empty line", got)
+	}
+}
+
+// 🔴 A LONG TEXT ROW WRAPS, EVERY WORD SURVIVES, EVERY LINE FITS, AND THE
+// CARET RIDES THE END. This is the defect: the old render was ONE truncated
+// line, so a long value (typed or remembered) was unreadable.
+func TestFormTextRowWrapsAndKeepsEveryWord(t *testing.T) {
+	m := enterForm(t, &fakeLauncher{})
+	m.Width = 28
+	long := "alpha bravo charlie delta echo foxtrot golf hotel india juliet"
+	m.formValues["service"] = long // field 0 is focused (text)
+
+	rows := m.formRowLines(0)
+	// Render as the operator sees it on a dumb terminal: the geometry is the
+	// point here, not the colour.
+	for i := range rows {
+		rows[i] = stripANSI(rows[i])
+	}
+	if len(rows) < 2 {
+		t.Fatalf("a long text value must wrap onto several lines; got %d: %q", len(rows), rows)
+	}
+	for i, r := range rows {
+		if w := lipgloss.Width(r); w > m.Width {
+			t.Errorf("row %d is %d cells, over the %d-cell width: %q\t", i, w, m.Width, r)
+		}
+	}
+
+	// Reconstruct the field's text from its lines: drop the first line's
+	// "▍ Service*: " head, and the hanging indent from the continuation lines.
+	_, after, ok := strings.Cut(rows[0], "Service*: ")
+	if !ok {
+		t.Fatalf("the first row lost its prompt: %q", rows[0])
+	}
+	head := strings.TrimSuffix(rows[0], after)
+	indent := strings.Repeat(" ", lipgloss.Width(head))
+	var sb strings.Builder
+	sb.WriteString(after)
+	for _, r := range rows[1:] {
+		sb.WriteString(" " + strings.TrimPrefix(r, indent))
+	}
+	// The caret "█" is appended because field 0 is the focused one.
+	if got, want := strings.Fields(sb.String()), strings.Fields(long+"█"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the wrapped value lost or reordered words:\n got %q\nwant %q\nrows: %q", got, want, rows)
+	}
+	if !strings.HasSuffix(rows[len(rows)-1], "█") {
+		t.Fatalf("the caret is not at the end of the wrapped value: %q", rows[len(rows)-1])
+	}
+}
+
+// The required marker is on the PROMPT, so it survives the wrap (a suffix on
+// the value would land on a continuation line or be cut off).
+func TestFormTextRowMarksRequiredOnThePrompt(t *testing.T) {
+	m := enterForm(t, &fakeLauncher{})
+	rows := m.formRowLines(0)
+	if !strings.Contains(rows[0], "Service*:") {
+		t.Fatalf("the required marker is not on the prompt: %q", rows[0])
+	}
+}
+
+// 🔴 A REMEMBERED LONG VALUE WRAPS TOO — the "it restores a long value" half of
+// the defect. Prefill comes from the values store, not from typing.
+func TestFormRememberedLongValueWrapsOnRender(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	path, err := values.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := "https://example.internal/very/long/path/that/keeps/going/and/going?q=1"
+	vf := &values.File{}
+	vf.Set("Deploy", "service", long, 1)
+	if err := values.Save(path, vf); err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(formCatalog, &fakeLauncher{})
+	m, _ = m.Step(keyEnter())
+	if m.formValues["service"] != long {
+		t.Fatalf("fixture: remembered value not prefilled: %q", m.formValues["service"])
+	}
+	m.Width = 30
+	rows := m.formRowLines(0)
+	if len(rows) < 2 {
+		t.Fatalf("a remembered long value must wrap; got %d line(s): %q", len(rows), rows)
+	}
+	for i, r := range rows {
+		if w := lipgloss.Width(r); w > m.Width {
+			t.Errorf("row %d is %d cells, over the %d-cell width: %q", i, w, m.Width, r)
+		}
+	}
+}
+
+// A value that already fits stays on ONE line — wrapping must not add rows to
+// the common case.
+func TestFormShortValueStaysOnOneLine(t *testing.T) {
+	m := enterForm(t, &fakeLauncher{})
+	m.Width = 80
+	m.formValues["service"] = "svc"
+	if rows := m.formRowLines(0); len(rows) != 1 {
+		t.Fatalf("a short value must stay on one line; got %d: %q", len(rows), rows)
 	}
 }
