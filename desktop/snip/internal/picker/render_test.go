@@ -209,6 +209,12 @@ func TestTruncateCountsVisibleCellsNotEscapeBytes(t *testing.T) {
 	if raw := "short"; truncate(raw, 6) != raw {
 		t.Fatalf("fits: truncate = %q, want %q", truncate(raw, 6), raw)
 	}
+
+	// A wide (CJK) rune is TWO cells: truncation must count it as such and
+	// never split it down the middle.
+	if got := truncate("日本語", 5); got != "日本…" {
+		t.Fatalf("wide truncate = %q, want %q", got, "日本…")
+	}
 }
 
 // The frame still fits the terminal: a long LABEL truncates rather than wrapping.

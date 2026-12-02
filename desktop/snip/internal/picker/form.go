@@ -1,6 +1,8 @@
 // The picker's FORM mode: when a row with declared inputs is selected,
-// the list is replaced by one line per field so the operator can fill values
-// before the paste is spawned.
+// the list is replaced by one or more lines per field so the operator can fill
+// values before the paste is spawned. A `text` field WRAPS its value across as
+// many lines as it needs (a long value — typed, or restored from the remembered
+// store — has to stay readable); `select`/`multiselect` stay on one line.
 //
 // 🔴 STRUCTURALLY A MODE, like shared: esc returns to the LIST, not out of
 // the picker; the key table is disjoint; nothing falls through to browse.
@@ -283,11 +285,18 @@ func (m Model) formRowLines(i int) []string {
 		out := make([]string, 0, len(chunks))
 		indent := strings.Repeat(" ", startCol)
 		for j, chunk := range chunks {
+			line := indent + chunk
 			if j == 0 {
-				out = append(out, head+chunk)
-			} else {
-				out = append(out, indent+chunk)
+				line = head + chunk
 			}
+			// 🔴 THE LAST LINE OF DEFENCE FOR THE WIDTH INVARIANT. wrapDisplay
+			// sizes its chunks to `avail` = m.Width − startCol, but a prompt
+			// WIDER than the terminal (startCol ≥ m.Width) or a single glyph
+			// wider than a one-cell line (a wide rune at avail == 1) can still
+			// compose a line past m.Width — and a glyph can never be split. A
+			// normal line is already ≤ m.Width, so truncate is a no-op for it
+			// and this only clips the degenerate cases.
+			out = append(out, truncate(line, m.Width))
 		}
 		return out
 
@@ -317,6 +326,13 @@ func wrapDisplay(s string, width int) []string {
 	}
 	var out []string
 	for _, para := range strings.Split(s, "\n") {
+		// Preserve the paragraph's LEADING spaces. Splitting on " " turns them
+		// into empty words that the `lineW == 0` arm drops, so "  x" would
+		// render as "x"; interior runs already survive. Re-attach them to this
+		// paragraph's first output line.
+		lead := para[:len(para)-len(strings.TrimLeft(para, " "))]
+		para = para[len(lead):]
+		start := len(out)
 		line := ""
 		lineW := 0
 		for _, word := range strings.Split(para, " ") {
@@ -352,6 +368,9 @@ func wrapDisplay(s string, width int) []string {
 			}
 		}
 		out = append(out, line)
+		if lead != "" {
+			out[start] = lead + out[start]
+		}
 	}
 	if len(out) == 0 {
 		out = []string{""}
@@ -413,10 +432,4 @@ func (m Model) formFooter() string {
 		d.Render(fmt.Sprintf("%d fields", len(m.formSnippet.Inputs))),
 	}
 	return joinToWidth(parts, sep, m.Width)
-}
-
-func (m Model) formHeader() string {
-	const title = " snip form "
-	rest := m.formSnippet.Label
-	return ui.StyTitle.Render(title) + ui.StyDim.Render(truncate(rest, m.Width-lipgloss.Width(title)))
 }

@@ -640,3 +640,32 @@ func TestFormShortValueStaysOnOneLine(t *testing.T) {
 		t.Fatalf("a short value must stay on one line; got %d: %q", len(rows), rows)
 	}
 }
+
+// Leading spaces survive the wrap — they are part of the value the operator
+// typed and the old verbatim render showed them.
+func TestWrapDisplayPreservesLeadingSpaces(t *testing.T) {
+	if got := wrapDisplay("  indented", 40); !reflect.DeepEqual(got, []string{"  indented"}) {
+		t.Fatalf("wrapDisplay = %q, want the leading spaces preserved", got)
+	}
+	// A paragraph that is only spaces keeps them too.
+	if got := wrapDisplay("   ", 40); !reflect.DeepEqual(got, []string{"   "}) {
+		t.Fatalf("all-space paragraph = %q, want it preserved", got)
+	}
+}
+
+// 🔴 THE WIDTH INVARIANT HOLDS EVEN WITH WIDE RUNES AND A NARROW TERMINAL.
+// wrapDisplay sizes to m.Width−startCol, but a glyph can never be split and a
+// prompt can be wider than the terminal; the per-line truncate guard is what
+// keeps every returned line inside m.Width in those degenerate cases.
+func TestFormRowLinesNeverExceedWidthWithWideRunes(t *testing.T) {
+	m := enterForm(t, &fakeLauncher{})
+	m.formValues["service"] = "日本語のテキストです"
+	for _, w := range []int{14, 12, 8, 1} {
+		m.Width = w
+		for i, r := range m.formRowLines(0) {
+			if got := lipgloss.Width(r); got > w {
+				t.Errorf("width %d: row %d is %d cells, over the budget: %q", w, i, got, r)
+			}
+		}
+	}
+}
