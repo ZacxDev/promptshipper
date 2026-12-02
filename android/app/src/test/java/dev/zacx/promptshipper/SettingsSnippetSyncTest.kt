@@ -134,6 +134,44 @@ class SettingsSnippetSyncTest {
     }
 
     @Test
+    fun openingSettingsDoesNotReplaceACatalogImportedFromAFile() {
+        SttSettings.prefs(RuntimeEnvironment.getApplication()).edit()
+            .putString(SttSettings.KEY_BASE_URL, BASE_URL).commit()
+        val store = SnipStore(temp.newFolder("store")).apply { save(PREVIOUS, importedAtMs = CLOCK_MS) }
+        val before = File(store.dir, SnipStore.FILE).readBytes()
+        val opener = ScriptedOpener(200, BODY, mapOf("ETag" to ETAG))
+        val a = start(store, opener)
+
+        val shown = awaitLine(a) { it.startsWith("2 snippets") }
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("opening Settings fetched over an imported catalog", 0, opener.calls.get())
+        assertArrayEquals(before, File(store.dir, SnipStore.FILE).readBytes())
+        assertTrue("the line is: ${line(a)}", line(a).startsWith("2 snippets, imported "))
+        assertTrue(shown.startsWith("2 snippets"))
+
+        // The button is an explicit ask, so it still replaces the import.
+        tapSync(a)
+        val synced = awaitLine(a) { it.startsWith("3 snippets") }
+        assertTrue("the line after the button is: $synced", synced.startsWith("3 snippets, synced from server "))
+        assertEquals(1, opener.calls.get())
+    }
+
+    @Test
+    fun openingSettingsRefreshesACatalogThatCameFromTheServer() {
+        SttSettings.prefs(RuntimeEnvironment.getApplication()).edit()
+            .putString(SttSettings.KEY_BASE_URL, BASE_URL).commit()
+        val store = SnipStore(temp.newFolder("store"))
+            .apply { save(PREVIOUS, importedAtMs = CLOCK_MS, fromServer = true) }
+        val opener = ScriptedOpener(200, BODY, mapOf("ETag" to ETAG))
+        val a = start(store, opener)
+
+        val shown = awaitLine(a) { it.startsWith("3 snippets") }
+        assertTrue("the line after opening is: $shown", shown.startsWith("3 snippets, synced from server "))
+        assertEquals(1, opener.calls.get())
+    }
+
+    @Test
     fun openingSettingsUnpairedDoesNotSync() {
         val opener = ScriptedOpener(200, BODY)
         val a = start(SnipStore(temp.newFolder("store")), opener)

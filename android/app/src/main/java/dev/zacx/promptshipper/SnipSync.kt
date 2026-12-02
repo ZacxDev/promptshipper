@@ -150,9 +150,11 @@ class SnipSync(
             SnipSync(SnipStore(context.applicationContext), credentialsOf(stt))
 
         /**
-         * One worker for every background sync in the process, so a pairing
-         * and a settings screen opening at the same moment run one after the
-         * other rather than racing two downloads.
+         * One worker for the background syncs started through [launch] (the
+         * pairing trigger), so two of those never overlap. The Settings screen
+         * syncs on its own worker, so a Settings sync and a pairing sync CAN
+         * overlap. `SnipStore.LOCK` keeps each save whole, and a stale result
+         * is corrected by the next sync because its ETag will not match.
          */
         private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
             Thread(r, "snip-sync").apply { isDaemon = true }
