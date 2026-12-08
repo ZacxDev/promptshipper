@@ -1,14 +1,19 @@
 # GPU image (Dockerfile.cohere). These pins are the combination the upstream
 # private deployment of this server ran the Cohere model on (read from a running
 # container on 2026-11-03), plus httpx for the shared backends package.
-# ⚠ This image has NOT been built or run from this repository yet.
+#
+# 🔴 transformers 5.27.0 IS THE FLOOR, NOT A TASTE. Cohere Transcribe 2
+# (`cohere_asr_v2`, `CohereLabs/cohere-transcribe-2.0`) ships its model code
+# only from that release; the previous pin (5.20.1) cannot load it. 5.27.0 also
+# requires `huggingface-hub>=2.4.0`, hence 2.6.0 here.
 fastapi==0.143.3
 uvicorn==0.54.0
 python-multipart==0.0.32
-# Load-bearing although nothing imports it: transformers' Cohere ASR feature
-# extractor requires librosa to build its mel filter bank.
+# Load-bearing although nothing imports it: the Cohere ASR feature extractor
+# (shared by cohere_asr and cohere_asr_v2) requires librosa for its mel filter
+# bank.
 librosa==1.0.0
 numpy==2.4.3
-transformers==5.20.1
-huggingface-hub==2.2.0
+transformers==5.27.0
+huggingface-hub==2.6.0
 httpx==0.28.1

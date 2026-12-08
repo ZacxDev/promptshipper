@@ -31,11 +31,18 @@ Each backend's module docstring (`backends/*.py`) lists its own variables.
 
 ### The `cohere` backend (opt-in)
 
-It loads `CohereLabs/cohere-transcribe-03-2026` from the Hugging Face Hub. The
-model is licensed **Apache-2.0** per its Hugging Face model card (`license:
-apache-2.0` in the Hub metadata, read 2026-11-19). This repository ships only
-the loader code, never the weights, and the GPU image is not published to GHCR —
-compose builds it locally.
+It loads `CohereLabs/cohere-transcribe-2.0` (Cohere Transcribe 2, `cohere_asr_v2`)
+from the Hugging Face Hub by default; set
+`STT_MODEL=CohereLabs/cohere-transcribe-03-2026` for the previous generation,
+which the same backend still supports by branching on the loaded config's
+`model_type`. The model is licensed **Apache-2.0** per its Hugging Face model
+card (`license: apache-2.0` in the Hub metadata, read 2026-12-08). This
+repository ships only the loader code, never the weights, and the GPU image is
+not published to GHCR — compose builds it locally.
+
+🔴 Transcribe 2 needs **`transformers>=5.27.0`** — the first release carrying
+`cohere_asr_v2`; `requirements-cohere.txt` pins it, and `Dockerfile.cohere`
+builds from that file.
 
 The download is **gated**. Before the first start:
 
@@ -53,6 +60,8 @@ It needs an NVIDIA GPU and the NVIDIA container toolkit.
 | `STT_API_TOKEN` | — | the bearer token (`./setup` generates it). With no token configured every authenticated route answers `503 server has no STT_API_TOKEN configured`, and the app treats that 503 as permanent |
 | `STT_API_TOKENS` | — | extra named tokens, `name:token,name2:token2`, each revocable on its own; `name:public:token` marks one usable through the public entry (below). Validate with `python3 check_tokens.py` before a restart: a malformed list refuses boot |
 | `STT_NO_SPEECH_MAX` | per backend | `unreliable` fires when `no_speech_prob` is above it; `off` disables the rule |
+| `STT_MODEL` | per backend | the checkpoint to load; `cohere` default `CohereLabs/cohere-transcribe-2.0`, `faster-whisper` default `small` |
+| `STT_TRANSCRIPT_MODE` | `verbatim` (cohere, v2 only) | `verbatim` keeps fillers/repetitions, `clean` drops them; ignored for a v1 checkpoint |
 | `STT_AVG_LOGPROB_MIN` | off | `unreliable` fires when `avg_logprob` is below it |
 | `STT_MAX_AUDIO_SECONDS` | `3600` | longer uploads are `413` |
 | `STT_MAX_UPLOAD_BYTES` | `STT_MAX_AUDIO_SECONDS` × 32000 + 1 MiB | the largest upload body accepted (`413` above it), enforced **before** the body is read, for both a declared `Content-Length` and a chunked body. The token is also checked before the body is read, so an unauthenticated caller cannot make the server spool anything |

@@ -91,6 +91,27 @@ def test_cohere_finds_the_no_speech_token_in_added_vocab_only():
     assert cohere.find_no_speech_token({"<unk>": 0}) is None
 
 
+def test_cohere_transcribe_routes_by_the_loaded_generation():
+    # Two generations share CohereBackend but NOT a processor call: v1 prompts
+    # through `__call__(audio=…, punctuation=…)`, Transcribe 2 through
+    # `apply_transcription_request()`. `transcribe` dispatches on the config
+    # `load` recorded, so the DIRECTION of that branch is the thing to pin.
+    # No torch and no weights: `_v2` is set by hand and both paths are stubbed.
+    be = cohere.CohereBackend()
+    seen = []
+    be._transcribe_v1 = lambda *a: seen.append("v1")
+    be._transcribe_v2 = lambda *a: seen.append("v2")
+
+    be._v2 = True
+    be.transcribe(None, "en", True)
+    assert seen == ["v2"], "a cohere_asr_v2 model must take the v2 path"
+
+    seen.clear()
+    be._v2 = False
+    be.transcribe(None, "en", True)
+    assert seen == ["v1"], "a cohere_asr model must take the v1 path"
+
+
 # --- openai-compatible passthrough ----------------------------------------------
 
 

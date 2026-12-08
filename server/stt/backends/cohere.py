@@ -1,16 +1,27 @@
 """Opt-in GPU backend: Cohere Transcribe via Hugging Face transformers.
 
-The model (`CohereLabs/cohere-transcribe-03-2026` by default) is licensed
-Apache-2.0 per its Hugging Face model card, and GATED on the Hub: downloading it
-needs an `HF_TOKEN` from an account that accepted its terms. This project ships
-only the code that loads it, never the weights. See `server/stt/README.md`.
+The default model (`CohereLabs/cohere-transcribe-2.0`, Cohere Transcribe 2) is
+licensed Apache-2.0 per its Hugging Face model card, and GATED on the Hub:
+downloading it needs an `HF_TOKEN` from an account that accepted its terms. This
+project ships only the code that loads it, never the weights. See
+`server/stt/README.md`.
+
+Two GENERATIONS of the model load here, and they do not share a processor call:
+Cohere Transcribe (`cohere_asr`, `…-03-2026`) is prompted through the
+processor's `__call__(audio=…, punctuation=…)`, while Transcribe 2
+(`cohere_asr_v2`, `…-2.0`) builds its decoder prompt from the checkpoint's chat
+template via `apply_transcription_request()`. `load` records which one it got
+and `transcribe` branches on it, so a v1 checkpoint still works if `STT_MODEL`
+names one (Transcribe 2 is the default).
 
 Selected by `STT_BACKEND=cohere` (the compose `gpu` profile). Needs the
-`Dockerfile.cohere` image (CUDA torch + transformers >= 5).
+`Dockerfile.cohere` image (CUDA torch + transformers >= 5.27).
 
 Environment:
 
-  STT_MODEL            default `CohereLabs/cohere-transcribe-03-2026`
+  STT_MODEL            default `CohereLabs/cohere-transcribe-2.0`
+  STT_TRANSCRIPT_MODE  default `verbatim` (keeps fillers/repetitions); `clean`
+                       drops them. Transcribe 2 only; ignored for v1
   STT_MAX_NEW_TOKENS   default 256 — the token cap `truncated` reports on
   STT_SCORES           per-token scores (feeds avg_logprob / no_speech_prob),
                        default on; `0` turns them off without a rebuild
@@ -125,13 +136,17 @@ class CohereBackend(Backend):
 
     def __init__(self) -> None:
         super().__init__()
-        self.model = env("STT_MODEL", "CohereLabs/cohere-transcribe-03-2026")
+        self.model = env("STT_MODEL", "CohereLabs/cohere-transcribe-2.0")
+        self.transcript_mode = env("STT_TRANSCRIPT_MODE", "verbatim")
         self.max_new_tokens = int(env("STT_MAX_NEW_TOKENS", "256"))
         self.scores = _scores_on()
         self.languages = SUPPORTED_LANGUAGES
         self._model = None
         self._processor = None
         self._no_speech_token = None
+        #: True once `load` saw a `cohere_asr_v2` config — selects the processor
+        #: call in `transcribe`. A fact about the checkpoint, never its name.
+        self._v2 = False
 
     def load(self) -> None:
         import torch  # lazy: only the GPU image has it
@@ -148,6 +163,12 @@ class CohereBackend(Backend):
         processor = AutoProcessor.from_pretrained(self.model)
         model = AutoModelForSpeechSeq2Seq.from_pretrained(self.model, torch_dtype=dtype).to(self.device)
         model.eval()
+        # 🔴 THE GENERATION COMES FROM THE LOADED CONFIG, NEVER THE REPO NAME.
+        # v2 moved the decoder prompt into the checkpoint's chat template, so
+        # `transcribe` must call a different processor method; keying that on
+        # `model_type` means a renamed v2 checkpoint still routes, and a v1
+        # checkpoint set via STT_MODEL is not silently mis-called.
+        self._v2 = getattr(model.config, "model_type", "") == "cohere_asr_v2"
         try:
             self._no_speech_token = find_no_speech_token(processor.tokenizer.get_added_vocab())
         except Exception as e:  # noqa: BLE001 - a diagnostic must never fail a load
@@ -155,12 +176,18 @@ class CohereBackend(Backend):
         self._model, self._processor = model, processor
         self.ready = True
         log.info(
-            "model %s loaded on %s in %.1fs (scores=%s, no_speech_token=%s, eos=%s)",
-            self.model, self.device, time.time() - t0, self.scores, self._no_speech_token,
+            "model %s (%s) loaded on %s in %.1fs (scores=%s, no_speech_token=%s, eos=%s)",
+            self.model, "cohere_asr_v2" if self._v2 else "cohere_asr",
+            self.device, time.time() - t0, self.scores, self._no_speech_token,
             sorted(eos_id_set(getattr(model.generation_config, "eos_token_id", None))),
         )
 
     def transcribe(self, audio: np.ndarray, language: str, punctuation: bool) -> Transcript:
+        if self._v2:
+            return self._transcribe_v2(audio, language)
+        return self._transcribe_v1(audio, language, punctuation)
+
+    def _transcribe_v1(self, audio: np.ndarray, language: str, punctuation: bool) -> Transcript:
         proc, model = self._processor, self._model
         try:
             inputs = proc(
@@ -183,6 +210,53 @@ class CohereBackend(Backend):
             output_scores=self.scores,
         )
         decode_kwargs = dict(skip_special_tokens=True, language=language)
+        if audio_chunk_index is not None:
+            decode_kwargs["audio_chunk_index"] = audio_chunk_index
+        decoded = proc.decode(gen.sequences, **decode_kwargs)
+        text = decoded[0] if isinstance(decoded, list) else decoded
+        return Transcript(
+            text=text,
+            finish_reason=finish_reason_of(
+                gen.sequences.tolist(),
+                eos_id_set(getattr(model.generation_config, "eos_token_id", None)),
+            ),
+            avg_logprob=mean_logprob(self._token_logprobs(gen)),
+            no_speech_prob=self._no_speech_prob(gen),
+        )
+
+    def _transcribe_v2(self, audio: np.ndarray, language: str) -> Transcript:
+        """Transcribe 2 (`cohere_asr_v2`): the decoder prompt is the checkpoint's
+        chat template, built by `apply_transcription_request` — not v1's
+        `__call__(audio=…, punctuation=…)`.
+
+        🔴 `punctuation` has NO v2 equivalent: the v2 chat template always emits
+        cased, punctuated text, and `transcript_mode` (verbatim / clean) controls
+        DISFLUENCIES, not punctuation. It is therefore accepted for contract
+        compatibility and ignored, exactly as `faster_whisper.transcribe` does.
+        """
+        proc, model = self._processor, self._model
+        try:
+            inputs = proc.apply_transcription_request(
+                audio, language=language, transcript_mode=self.transcript_mode,
+            )
+        except ValueError as e:
+            # Scoped to this one call: an unknown language is by far the likeliest
+            # ValueError from the processor, and a ValueError from anywhere later
+            # is still the 500 it should be.
+            raise BackendRequestError(f"the processor refused the request: {e}") from e
+        audio_chunk_index = inputs.get("audio_chunk_index")
+        inputs = inputs.to(model.device, dtype=model.dtype)
+        # Same contract as v1: `return_dict_in_generate=True` means every reader
+        # below uses `.sequences`.
+        gen = model.generate(
+            **inputs,
+            max_new_tokens=self.max_new_tokens,
+            return_dict_in_generate=True,
+            output_scores=self.scores,
+        )
+        # 🔴 v2's decode takes NO `language` (the prompt already carried it) but
+        # still joins long-audio chunks via `audio_chunk_index`.
+        decode_kwargs: dict = {"skip_special_tokens": True}
         if audio_chunk_index is not None:
             decode_kwargs["audio_chunk_index"] = audio_chunk_index
         decoded = proc.decode(gen.sequences, **decode_kwargs)
