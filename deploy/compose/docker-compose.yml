@@ -40,6 +40,7 @@ x-stt: &stt
     # cohere
     STT_MAX_NEW_TOKENS: ${STT_MAX_NEW_TOKENS:-}
     STT_SCORES: ${STT_SCORES:-}
+    STT_TRANSCRIPT_MODE: ${STT_TRANSCRIPT_MODE:-}
     # Gated cohere model: a token from a Hugging Face account that accepted its terms.
     HF_TOKEN: ${HF_TOKEN:-}
     # The image's model cache path. NOT blank-defaulted: an empty HF_HOME would
