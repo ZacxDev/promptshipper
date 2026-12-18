@@ -24,6 +24,8 @@ How the response's signals are filled, per segment-level output:
                   this backend cannot make.
   flags           ("vad_no_speech",) when the VAD removed ALL audio, so the
                   transcript is empty because nothing was heard
+  segments        each segment's `start`/`end` (seconds) + stripped text —
+                  served with `response_format=verbose_json`
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ import time
 
 import numpy as np
 
-from .base import Backend, BackendRequestError, Transcript, env
+from .base import Backend, BackendRequestError, Segment, Transcript, env
 
 log = logging.getLogger("stt.faster_whisper")
 
@@ -47,7 +49,10 @@ def _on(raw: str) -> bool:
 def summarize(segments) -> Transcript:
     """Reduce faster-whisper segments to a Transcript. Pure, so it is testable
     without the library: any object with `.text`, `.avg_logprob`,
-    `.no_speech_prob` and `.tokens` will do."""
+    `.no_speech_prob` and `.tokens` will do. Their `.start`/`.end` (seconds),
+    when present on EVERY segment, become `Transcript.segments`; a reduction
+    from objects without times reports `segments=None` (cannot time), never a
+    made-up 0..0."""
     segments = list(segments)
     text = "".join(s.text for s in segments).strip()
     weighted, n_tokens = 0.0, 0
@@ -57,7 +62,13 @@ def summarize(segments) -> Transcript:
         n_tokens += n
     avg = weighted / n_tokens if n_tokens else None
     nsp = max((float(s.no_speech_prob) for s in segments), default=None)
-    return Transcript(text=text, finish_reason="unknown", avg_logprob=avg, no_speech_prob=nsp)
+    timed = None
+    if all(isinstance(getattr(s, "start", None), (int, float)) and
+           isinstance(getattr(s, "end", None), (int, float)) for s in segments):
+        timed = tuple(Segment(start=float(s.start), end=float(s.end), text=s.text.strip())
+                      for s in segments if s.text.strip())
+    return Transcript(text=text, finish_reason="unknown", avg_logprob=avg, no_speech_prob=nsp,
+                      segments=timed)
 
 
 class FasterWhisperBackend(Backend):

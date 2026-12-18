@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import importlib
 
-from .base import Backend, BackendRequestError, BackendUnavailable, Transcript
+from .base import Backend, BackendRequestError, BackendUnavailable, Segment, Transcript
 
 DEFAULT_BACKEND = "faster-whisper"
 
@@ -45,6 +45,7 @@ __all__ = [
     "BackendUnavailable",
     "DEFAULT_BACKEND",
     "REGISTRY",
+    "Segment",
     "Transcript",
     "UnknownBackend",
     "create",

@@ -184,3 +184,44 @@ def test_openai_refuses_boot_without_an_upstream(monkeypatch):
 def test_to_wav_is_16k_mono_16bit():
     with wave.open(io.BytesIO(openai_compat.to_wav(np.zeros(160, dtype=np.float32)))) as w:
         assert (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()) == (16000, 1, 2, 160)
+
+
+# --- timestamps (response_format=verbose_json) ---------------------------------
+
+
+def tseg(text, start, end):
+    return SimpleNamespace(text=text, avg_logprob=-0.2, no_speech_prob=0.01, tokens=[1],
+                           start=start, end=end)
+
+
+def test_summarize_keeps_the_segment_times_faster_whisper_computes():
+    t = faster_whisper.summarize([tseg(" Hello", 0.0, 1.24), tseg("  ", 1.24, 2.0),
+                                  tseg(" world.", 2.5, 3.75)])
+    assert t.segments == (backends.Segment(0.0, 1.24, "Hello"),
+                          backends.Segment(2.5, 3.75, "world.")), "blank pieces dropped, text stripped"
+
+
+def test_summarize_of_untimed_segments_is_no_timestamps_not_zero():
+    t = faster_whisper.summarize([seg(" Hello", -0.2, 0.05, 3)])
+    assert t.segments is None
+
+
+def test_summarize_of_no_segments_is_timed_and_empty():
+    assert faster_whisper.summarize([]).segments == ()
+
+
+def test_openai_passes_upstream_timestamps_through(monkeypatch):
+    body = {"text": "a b", "segments": [
+        {"text": " a", "start": 0.5, "end": 1.0, "avg_logprob": -0.1, "no_speech_prob": 0.1},
+        {"text": " b", "start": 1.5, "end": 2.25, "avg_logprob": -0.1, "no_speech_prob": 0.1}]}
+    be = make_openai(monkeypatch, lambda r: httpx.Response(200, json=body))
+    t = be.transcribe(np.ones(10, dtype=np.float32), "en", True)
+    assert t.segments == (backends.Segment(0.5, 1.0, "a"), backends.Segment(1.5, 2.25, "b"))
+
+
+def test_openai_partial_or_absent_timestamps_are_none(monkeypatch):
+    body = {"text": "a b", "segments": [{"text": "a", "start": 0, "end": 1}, {"text": "b"}]}
+    be = make_openai(monkeypatch, lambda r: httpx.Response(200, json=body))
+    assert be.transcribe(np.ones(10, dtype=np.float32), "en", True).segments is None
+    be = make_openai(monkeypatch, lambda r: httpx.Response(200, json={"text": "hi"}), STT_UPSTREAM_FORMAT="json")
+    assert be.transcribe(np.ones(10, dtype=np.float32), "en", True).segments is None

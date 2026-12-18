@@ -34,7 +34,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from .base import Backend, BackendRequestError, BackendUnavailable, Transcript, env
+from .base import Backend, BackendRequestError, BackendUnavailable, Segment, Transcript, env
 from .faster_whisper import summarize
 
 CALLER_FAULT = frozenset({400, 413, 415, 422})
@@ -70,13 +70,32 @@ def parse_upstream(body: bytes) -> Transcript:
                     text=str(s.get("text", "")), avg_logprob=s["avg_logprob"],
                     no_speech_prob=s["no_speech_prob"], tokens=s.get("tokens") or (),
                 ))
+    timed = upstream_segments(segs)
     if usable and len(usable) == len(segs):
         t = summarize(usable)
         # The upstream's own top-level text is the transcript; segments only
-        # supply the signals.
+        # supply the signals (and, when timed, the timestamps).
         return Transcript(text=doc["text"].strip(), finish_reason="unknown",
-                          avg_logprob=t.avg_logprob, no_speech_prob=t.no_speech_prob)
-    return Transcript(text=doc["text"].strip(), finish_reason="unknown")
+                          avg_logprob=t.avg_logprob, no_speech_prob=t.no_speech_prob,
+                          segments=timed)
+    return Transcript(text=doc["text"].strip(), finish_reason="unknown", segments=timed)
+
+
+def upstream_segments(segs):
+    """The upstream's own timestamps, passed through — or None unless EVERY
+    segment carries numeric `start` and `end` (a partial list would be a
+    transcript whose timeline silently skips text)."""
+    if not isinstance(segs, list) or not segs:
+        return None
+    out = []
+    for s in segs:
+        if not (isinstance(s, dict) and isinstance(s.get("start"), (int, float))
+                and isinstance(s.get("end"), (int, float))):
+            return None
+        text = str(s.get("text", "")).strip()
+        if text:
+            out.append(Segment(start=float(s["start"]), end=float(s["end"]), text=text))
+    return tuple(out)
 
 
 class OpenAICompatBackend(Backend):

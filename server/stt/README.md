@@ -12,7 +12,22 @@ pick from. FastAPI, one process. Deployed by `deploy/compose/` (see the repo's
 | `GET /healthz` | none | `200 {"ok":true,"backend":…,"device":…}` once the model is loaded; `503` before (first start downloads the model) |
 | `GET /` | bearer | service, backend and model name |
 | `GET /v1/snippets` | bearer | the mounted catalog's bytes, `ETag` + `If-None-Match` → `304`; a named `503` when it is missing, malformed or empty — never an empty `200` |
-| `POST /v1/audio/transcriptions` | bearer | multipart: `file` (any container ffmpeg reads — ogg/opus, aac/m4a, webm, wav, mp3), `language` (bare code, default `en`), `punctuation` (bool, default true) |
+| `POST /v1/audio/transcriptions` | bearer | multipart: `file` (any container ffmpeg reads — ogg/opus, aac/m4a, webm, wav, mp3), `language` (bare code, default `en`), `punctuation` (bool, default true), `response_format` (`json` default \| `verbose_json`, see below) |
+
+**Timestamps: `response_format=verbose_json`.** The default (`json`) response is
+unchanged. `verbose_json` returns the same keys plus OpenAI's verbose fields:
+`task`, `language`, `duration` (seconds) and `segments`, a list of
+`[{id, start, end, text}]` with times in seconds from the start of the upload.
+`segments` depends on the backend:
+
+| backend | `segments` |
+|---|---|
+| `faster-whisper` | Whisper's own segment times |
+| `openai` | the upstream's segments, passed through. It is `null` unless every upstream segment has numeric `start` and `end` (`STT_UPSTREAM_FORMAT=verbose_json`, the default) |
+| `cohere` | **`null`**: Cohere Transcribe produces text only and has no timestamp output |
+| `fake` | whatever the injected transcript carries (`null` by default) |
+
+`null` means the backend **cannot time its output**. `[]` means the audio was timed and nothing was said, for example a dead (constant-signal) capture.
 
 No TLS: run it on a private network (see `AGENTS.md`, *Networking*).
 

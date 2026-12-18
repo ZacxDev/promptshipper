@@ -28,6 +28,15 @@ def env(name: str, default: str) -> str:
 
 
 @dataclass(frozen=True)
+class Segment:
+    """One timed piece of a transcript: seconds from the start of the upload."""
+
+    start: float
+    end: float
+    text: str
+
+
+@dataclass(frozen=True)
 class Transcript:
     """What a backend measured about one transcription.
 
@@ -50,6 +59,11 @@ class Transcript:
     # involved, e.g. a VAD that found no speech at all. Each is a stable string
     # that lands in `unreliable_reasons`.
     flags: tuple[str, ...] = field(default_factory=tuple)
+    # Timestamped pieces of `text`, or None when this backend CANNOT time its
+    # output (None is "no signal", exactly like the fields above — never "no
+    # speech"; an empty tuple is "timed, and nothing was said"). Served only
+    # with `response_format=verbose_json`.
+    segments: tuple["Segment", ...] | None = None
 
     def __post_init__(self):
         if self.finish_reason not in FINISH_REASONS:

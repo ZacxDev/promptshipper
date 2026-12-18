@@ -132,6 +132,24 @@ DIAGNOSTIC_KEYS = (
 )
 
 
+# `json` (the default) is the contract above, byte-for-byte unchanged.
+# `verbose_json` ADDS the OpenAI verbose fields — `task`, `language`, `duration`
+# and `segments` — and removes nothing, so a client that ignores them is
+# unaffected. `segments` is `[{id, start, end, text}]` (seconds) or **null**
+# when the backend cannot time its output (cohere): null is "no timestamps",
+# never "nothing was said" (that is `[]`).
+RESPONSE_FORMATS = ("json", "verbose_json")
+
+
+def verbose_fields(t: Transcript, language: str, duration: float) -> dict:
+    segs = None
+    if t.segments is not None:
+        segs = [{"id": i, "start": round(s.start, 3), "end": round(s.end, 3), "text": s.text}
+                for i, s in enumerate(t.segments)]
+    return {"task": "transcribe", "language": language, "duration": round(duration, 3),
+            "segments": segs}
+
+
 def diagnostics_of(t: Transcript) -> dict:
     """The fields that let a client distrust a transcript.
 
@@ -618,10 +636,14 @@ def transcribe(
     file: UploadFile = File(...),
     language: str = Form(default="en"),
     punctuation: bool = Form(default=True),
+    response_format: str = Form(default="json"),
     _=Depends(require_token),
 ):
     if not BACKEND.ready:
         raise HTTPException(503, "model not loaded yet")
+    if response_format not in RESPONSE_FORMATS:
+        raise HTTPException(400, f"unsupported response_format {response_format!r}: "
+                                 f"use one of {', '.join(RESPONSE_FORMATS)}")
     # Before the handler's own copy of the upload: a request that can only be
     # refused should not also pay for the second spool.
     bad_language = language_error(language)
@@ -650,7 +672,8 @@ def transcribe(
             # 🔴 200 WITH AN EMPTY TRANSCRIPT, NOT A 4xx: the client renders an
             # empty transcript plus its caveat, while a 4xx would be retried on a
             # recording that is byte-identically silent. The refusal is final.
-            t = Transcript(text="", finish_reason="unknown", flags=(CONSTANT_SIGNAL_REASON,))
+            t = Transcript(text="", finish_reason="unknown", flags=(CONSTANT_SIGNAL_REASON,),
+                           segments=())
             log.info("rejected constant-signal audio: %.1fs, every sample == %r (lang=%s)",
                      duration, float(audio[0]), language)
         else:
@@ -671,11 +694,14 @@ def transcribe(
             diagnostics["avg_logprob"], diagnostics["no_speech_prob"], diagnostics["unreliable"],
             (" " + ",".join(diagnostics["unreliable_reasons"]) if diagnostics["unreliable_reasons"] else ""),
         )
-        return {
+        body = {
             "text": t.text,
             "duration_s": round(duration, 2),
             "elapsed_s": round(elapsed, 2),
             **diagnostics,
         }
+        if response_format == "verbose_json":
+            body.update(verbose_fields(t, language, duration))
+        return body
     finally:
         os.unlink(tmp.name)

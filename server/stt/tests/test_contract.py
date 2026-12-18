@@ -238,3 +238,55 @@ def test_an_unknown_backend_refuses_boot(load_app):
 def test_a_malformed_token_list_refuses_boot(load_app):
     with pytest.raises(Exception, match="entry 1"):
         load_app(STT_API_TOKENS="no-colon-here")
+
+
+# --- response_format -----------------------------------------------------------
+
+VERBOSE_KEYS = RESPONSE_KEYS | {"task", "language", "duration", "segments"}
+
+
+def test_the_default_response_is_unchanged_by_timestamps(make_client):
+    """A backend that CAN time its output must not leak segments into the
+    default (`json`) response: the Android client's contract is the literal set."""
+    from backends import Segment
+    c, _, _ = make_client(backend=FakeBackend(Transcript(
+        text="hi there", finish_reason="stop", segments=(Segment(0.0, 0.5, "hi there"),))))
+    for fmt in (None, "json"):
+        body = (upload(c, tone(), response_format=fmt) if fmt else upload(c, tone())).json()
+        assert set(body) == RESPONSE_KEYS, fmt
+
+
+def test_verbose_json_serves_the_backend_segments(make_client):
+    from backends import Segment
+    c, _, _ = make_client(backend=FakeBackend(Transcript(
+        text="hi there", finish_reason="stop",
+        segments=(Segment(0.0, 0.51234, "hi"), Segment(0.6, 1.0, "there")))))
+    r = upload(c, tone(1.0), response_format="verbose_json")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == VERBOSE_KEYS
+    assert body["segments"] == [{"id": 0, "start": 0.0, "end": 0.512, "text": "hi"},
+                                {"id": 1, "start": 0.6, "end": 1.0, "text": "there"}]
+    assert (body["task"], body["language"], body["duration"]) == ("transcribe", "en", 1.0)
+    assert_client_readable(body)
+
+
+def test_verbose_json_from_a_backend_that_cannot_time_is_null_segments(make_client):
+    c, _, _ = make_client(backend=FakeBackend(Transcript(text="hi", finish_reason="stop")))
+    body = upload(c, tone(), response_format="verbose_json").json()
+    assert body["segments"] is None, "null = cannot time, never a fabricated timeline"
+    assert body["text"] == "hi"
+
+
+def test_verbose_json_of_a_dead_capture_is_timed_and_empty(make_client):
+    c, _, _ = make_client()
+    body = upload(c, silence(2.0), response_format="verbose_json").json()
+    assert body["segments"] == [] and body["unreliable_reasons"] == ["constant_signal"]
+
+
+def test_an_unknown_response_format_is_a_400(make_client):
+    c, _, be = make_client()
+    r = upload(c, tone(), response_format="srt")
+    assert r.status_code == 400
+    assert "verbose_json" in r.json()["detail"]
+    assert be.calls == []
